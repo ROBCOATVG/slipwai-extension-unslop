@@ -21,8 +21,10 @@ wrote, so a second run can tell its own copy from one a person edited. An edited
 version goes to `tools/unslop/pending/` under the same path, and a line names both.
 
 A project with no browser app has nothing for it to design, so it is refused politely with the command that
-would change that. Never fails `./init`: Node, Playwright and ffmpeg are only needed for the skill's optional
-steps (a snapshot of a live site, a story video), and a missing one is reported, not fatal. See
+would change that. The skill's optional steps (a snapshot of a live site, a story video) need Playwright, its
+Chromium and ffmpeg; where Node is here, they are fetched into `tools/unslop/node_modules` at the versions
+pinned below, the way ux-gates fetches its own, so nobody installs them by hand and the project's manifest is
+never touched. Never fails `./init`: a fetch that fails is reported, not fatal, and so is a missing Node. See
 docs/extensions.md for what every extension's `init.py` owes.
 
 At `project` (every `make agents`) it rewrites its `AGENTS.md` block and installs nothing.
@@ -48,6 +50,10 @@ BUNDLE = HERE / "skill"
 UPSTREAM = (HERE / "UPSTREAM").read_text(encoding="utf-8").split()
 # What the projection would refuse to read as text, so it is installed outside `skills/`.
 PICTURES = {".webp", ".png", ".jpg", ".jpeg", ".gif", ".avif", ".mp4"}
+# What the skill's scripts need and the skill never installs. Playwright at ux-gates' pin, so a project with both
+# downloads one Chromium; ffmpeg as the static build its npm package fetches for this machine.
+PLAYWRIGHT_VERSION = "1.64.1"
+FFMPEG_STATIC_VERSION = "5.3.0"
 
 
 def project_root(script: Path, depth: int) -> Path:
@@ -72,6 +78,9 @@ TOOLS = ROOT / "tools" / KEY
 REFS_AT = "tools/unslop/refs"
 RECORD = TOOLS / "installed.json"
 PENDING = TOOLS / "pending"
+MODULES = TOOLS / "node_modules"
+MODULES_AT = "tools/unslop/node_modules"
+FFMPEG_AT = f"{MODULES_AT}/ffmpeg-static"
 MARKER_BEGIN = "<!-- extension:unslop:begin -->"
 MARKER_END = "<!-- extension:unslop:end -->"
 GUIDANCE = f"""
@@ -104,8 +113,9 @@ good, say so and change nothing.
 installed by this extension, so a fresh clone, a container or a CI runner has this pointer and not the skill.
 When `{SKILL_AT}/SKILL.md` is absent, say so and work from `docs/design.md` alone; `{INIT} --extension unslop`
 restores it. Its optional steps need Node and Playwright (`scripts/snapshot.mjs`) and ffmpeg as well
-(`scripts/story.mjs`). Where Playwright is not in the project but ux-gates installed one, run them with
-`NODE_PATH=tools/ux-gates/node_modules`.
+(`scripts/story.mjs`); the install fetches both into `{MODULES_AT}/`, so run the skill's scripts with
+`NODE_PATH={MODULES_AT}` and `{FFMPEG_AT}` first on `PATH`. Never ask a person to install either: where one
+is missing, `{INIT} --extension unslop` fetches it again.
 {MARKER_END}
 """
 
@@ -272,25 +282,66 @@ def resolves(module: str, node_path: Path | None) -> bool:
     return found.returncode == 0
 
 
+def fetched_version(package: str) -> str:
+    """The version of `package` already fetched into `tools/unslop/node_modules`, or nothing."""
+    try:
+        return str(json.loads((MODULES / package / "package.json").read_text(encoding="utf-8")).get("version"))
+    except (OSError, ValueError, UnicodeDecodeError):
+        return ""
+
+
+def ffmpeg_fetched() -> bool:
+    return any((MODULES / "ffmpeg-static" / name).is_file() for name in ("ffmpeg", "ffmpeg.exe"))
+
+
+def fetch() -> list[str]:
+    """Playwright, its Chromium and ffmpeg into `tools/unslop/node_modules`: what the skill's scripts need, fetched
+    rather than asked of a person. Twice is once: what is there at the pinned version is not fetched again.
+    `UNSLOP_FETCH=0` skips it, for a run that must not reach the network. Said, not raised."""
+    npm = shutil.which("npm")
+    if os.environ.get("UNSLOP_FETCH") == "0" or shutil.which("node") is None or npm is None:
+        return []
+    wanted = []
+    if fetched_version("playwright") != PLAYWRIGHT_VERSION:
+        wanted.append(f"playwright@{PLAYWRIGHT_VERSION}")
+    if fetched_version("ffmpeg-static") != FFMPEG_STATIC_VERSION or not ffmpeg_fetched():
+        wanted.append(f"ffmpeg-static@{FFMPEG_STATIC_VERSION}")
+    if wanted:
+        TOOLS.mkdir(parents=True, exist_ok=True)
+        packages = subprocess.run(
+            # `--prefix`: from inside tools/, npm walks up to the project's own `package.json` and installs there.
+            [npm, "install", "--prefix", str(TOOLS), "--no-save", "--no-package-lock", "--no-audit", "--no-fund",
+             *wanted],
+            cwd=TOOLS, check=False, capture_output=True, text=True,
+        )
+        if packages.returncode != 0:
+            return [f"fetching {' and '.join(wanted)} into {MODULES_AT}/ failed (npm exited {packages.returncode}); "
+                    f"`{INIT} --extension unslop` tries again"]
+    cli = MODULES / "playwright" / "cli.js"
+    if cli.is_file():
+        # Playwright keeps its browsers in one cache per machine, so this is quick where ux-gates fetched it.
+        browser = subprocess.run(["node", str(cli), "install", "chromium"], cwd=TOOLS, check=False,
+                                 capture_output=True, text=True)
+        if browser.returncode != 0:
+            return [f"Playwright {PLAYWRIGHT_VERSION} is in {MODULES_AT}/ but its Chromium did not download "
+                    f"(exited {browser.returncode}); `{INIT} --extension unslop` tries again"]
+    return [f"Playwright {PLAYWRIGHT_VERSION}, its Chromium and ffmpeg are in {MODULES_AT}/: run the skill's "
+            f"scripts with `NODE_PATH={MODULES_AT}` and `{FFMPEG_AT}` first on `PATH`"]
+
+
 def optional_steps() -> list[str]:
-    """What is missing for the skill's optional steps. The skill itself needs none of it."""
+    """What is still missing for the skill's optional steps once the fetch has run. The skill needs none of it."""
     lines = []
     if shutil.which("node") is None:
         lines.append("`node` was not found, so the live-site snapshot and the story video are off; install Node.js "
-                     "(`brew install node`) to turn them on")
-    else:
-        ux_gates = ROOT / "tools/ux-gates/node_modules"
-        names = ("playwright", "playwright-core")
-        here = any(resolves(name, None) for name in names)
-        if not here and ux_gates.is_dir() and any(resolves(name, ux_gates) for name in names):
-            lines.append("Playwright comes from ux-gates here: run the skill's scripts with "
-                         "`NODE_PATH=tools/ux-gates/node_modules`")
-        elif not here:
-            lines.append("Playwright is missing, so the live-site snapshot and the story video are off; add it with "
-                         "`npm install -D playwright && npx playwright install chromium`")
-    if shutil.which("ffmpeg") is None:
-        lines.append("`ffmpeg` was not found, so the story video is off; install it (`brew install ffmpeg`) to turn "
-                     "it on")
+                     f"(`brew install node`), then `{INIT} --extension unslop` fetches the rest")
+        return lines
+    names = ("playwright", "playwright-core")
+    if not any(resolves(name, where) for name in names for where in (None, MODULES)):
+        lines.append("Playwright is missing, so the live-site snapshot and the story video are off; "
+                     f"`{INIT} --extension unslop` fetches it")
+    if shutil.which("ffmpeg") is None and not ffmpeg_fetched():
+        lines.append(f"`ffmpeg` was not found, so the story video is off; `{INIT} --extension unslop` fetches it")
     return lines
 
 
@@ -321,7 +372,7 @@ def main() -> int:
     reproject()
     print(f"unslop installed at {SKILL_AT}/ and its pictures at {REFS_AT}/ (both ignored by Git; "
           f"`{INIT} --extension unslop` reinstalls them), from {UPSTREAM[0]} {UPSTREAM[1][:7]}.")
-    for line in [*reach(), *merged, *optional_steps()]:
+    for line in [*reach(), *merged, *fetch(), *optional_steps()]:
         print(f"  {line}")
     return 0
 

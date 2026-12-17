@@ -2,6 +2,10 @@
 
 Release notes, newest first, one entry per released version; the entry being written is `changelog.d/`.
 
+## 1.1.0 — MINOR
+
+**unslop fetches what its optional steps need.** Where Node is installed, `./init --extension unslop` now puts Playwright 1.64.1 (the same pin as ux-gates, so the two share one Chromium), its Chromium, and ffmpeg (the static build from `ffmpeg-static` 5.3.0) into `tools/unslop/node_modules`. The live-site snapshot and the story video then work without anyone running `npm install -D playwright` or `brew install ffmpeg`, which a hosted workspace's agent could not do. The `AGENTS.md` block says how to run the scripts against them and tells the agent never to ask a person to install either. A second run fetches nothing already there, a failed fetch is reported and never fails `./init`, and `UNSLOP_FETCH=0` skips it.
+
 ## 1.0.1 — PATCH
 
 **CI proves this package against slipwai itself.** Its workflow installed the keel, called the shared release workflow and took the cloud target sources from `ROBCOATVG/slipwai_v2_Fork`, a fork archived on 2026-10-17 and 244 commits behind `ROBCOATVG/slipwai`. All of them now come from `ROBCOATVG/slipwai`; where a commit is pinned, it is the same commit, which both repositories hold. Nothing the package does in a project changes.

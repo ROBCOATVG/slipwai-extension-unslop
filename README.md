@@ -31,7 +31,7 @@ Both directories are ignored by Git and reinstalled by `./init --extension unslo
 
 ## Pairing with ux-gates
 
-ux-gates measures a screen: tokens, contrast, focus, target size, overflow, axe. unslop is taste: what the screen should look like. Use both. Where ux-gates is installed and the project has no Playwright of its own, the skill's optional scripts can use the one ux-gates installed (`NODE_PATH=tools/ux-gates/node_modules`).
+ux-gates measures a screen: tokens, contrast, focus, target size, overflow, axe. unslop is taste: what the screen should look like. Use both. Both pin the same Playwright, so a project with both downloads one Chromium.
 
 ## Optional steps
 
@@ -41,7 +41,9 @@ ux-gates measures a screen: tokens, contrast, focus, target size, overflow, axe.
 | Story video (`scripts/story.mjs`) | Node, Playwright and ffmpeg |
 | Generated pictures | An image-generation MCP server the person connects |
 
-None of these is needed for the skill itself, and a missing one never fails `./init`.
+Where Node is installed, `./init --extension unslop` fetches Playwright (pinned, with its Chromium) and ffmpeg (the static build from `ffmpeg-static`) into `tools/unslop/node_modules`, so nobody installs them by hand and the project's own `package.json` is never touched. A second run fetches nothing that is already there at the pinned version. The `AGENTS.md` block tells the agent to run the scripts with `NODE_PATH=tools/unslop/node_modules` and `tools/unslop/node_modules/ffmpeg-static` first on `PATH`. Set `UNSLOP_FETCH=0` to skip the fetch where nothing may reach the network.
+
+None of these is needed for the skill itself, and a missing one or a failed fetch never fails `./init`.
 
 ## Hand edits
 

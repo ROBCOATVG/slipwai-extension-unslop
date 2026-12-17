@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -29,7 +30,8 @@ def project(tmp_path: Path) -> Path:
 
 
 def run(root: Path, script: str = "init.py", **environment: str) -> subprocess.CompletedProcess:
-    env = {**os.environ, "SLIPWAI_INTEGRATION": "claude", **environment}
+    # No fetch unless a test asks for one: the suite must not reach npm's registry.
+    env = {**os.environ, "SLIPWAI_INTEGRATION": "claude", "UNSLOP_FETCH": "0", **environment}
     return subprocess.run([sys.executable, str(root / "scripts/extensions/unslop" / script)],
                           capture_output=True, text=True, cwd=root, env=env, timeout=120, check=False)
 
@@ -97,7 +99,45 @@ def test_with_nothing_on_path_it_installs_and_says_what_is_off(project: Path) ->
     done = run(project, PATH="")
     assert done.returncode == 0
     assert (project / "skills/unslop/SKILL.md").is_file()
-    assert "`node` was not found" in done.stdout and "`ffmpeg` was not found" in done.stdout
+    assert "`node` was not found" in done.stdout and "fetches the rest" in done.stdout
+
+
+# Stands in for npm: writes what `npm install --prefix <dir> <packages>` would, and logs each call.
+FAKE_NPM = """#!/bin/sh
+echo "$@" >> "$FAKE_NPM_LOG"
+prefix=""; while [ $# -gt 0 ]; do [ "$1" = --prefix ] && prefix="$2"; shift; done
+mkdir -p "$prefix/node_modules/playwright" "$prefix/node_modules/ffmpeg-static"
+echo '{"name":"playwright","version":"PLAYWRIGHT","main":"index.js"}' > "$prefix/node_modules/playwright/package.json"
+echo 'module.exports = {};' > "$prefix/node_modules/playwright/index.js"
+echo 'console.log("chromium " + process.argv.slice(2).join(" "))' > "$prefix/node_modules/playwright/cli.js"
+echo '{"name":"ffmpeg-static","version":"FFMPEG"}' > "$prefix/node_modules/ffmpeg-static/package.json"
+printf '#!/bin/sh\n' > "$prefix/node_modules/ffmpeg-static/ffmpeg"
+"""
+
+
+@pytest.mark.skipif(shutil.which("node") is None or sys.platform == "win32", reason="needs node and a POSIX shell")
+def test_it_fetches_what_the_scripts_need_and_only_once(project: Path, tmp_path: Path) -> None:
+    pins = (PACKAGE / "init.py").read_text(encoding="utf-8")
+    playwright = pins.split('PLAYWRIGHT_VERSION = "')[1].split('"')[0]
+    ffmpeg = pins.split('FFMPEG_STATIC_VERSION = "')[1].split('"')[0]
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    npm = bin_dir / "npm"
+    npm.write_text(FAKE_NPM.replace("PLAYWRIGHT", playwright).replace("FFMPEG", ffmpeg), encoding="utf-8")
+    npm.chmod(0o755)
+    log = tmp_path / "npm.log"
+    # The fake npm's shell tools, and node; never a directory that could hold a real ffmpeg or npm.
+    path = os.pathsep.join([str(bin_dir), os.path.dirname(shutil.which("node") or ""), "/bin", "/usr/bin"])
+    first = run(project, PATH=path, UNSLOP_FETCH="1", FAKE_NPM_LOG=str(log))
+    assert first.returncode == 0, first.stderr
+    assert f"Playwright {playwright}, its Chromium and ffmpeg are in tools/unslop/node_modules/" in first.stdout, first.stdout + (log.read_text() if log.exists() else "no npm call")
+    assert "missing" not in first.stdout and "was not found" not in first.stdout, first.stdout
+    assert f"playwright@{playwright}" in log.read_text() and f"ffmpeg-static@{ffmpeg}" in log.read_text()
+    again = run(project, PATH=path, UNSLOP_FETCH="1", FAKE_NPM_LOG=str(log))
+    assert again.returncode == 0, again.stderr
+    assert len(log.read_text().splitlines()) == 1, "what is there at the pinned version is not fetched again"
+    guidance = (project / "AGENTS.md").read_text(encoding="utf-8")
+    assert "`NODE_PATH=tools/unslop/node_modules`" in guidance and "Never ask a person to install" in guidance
 
 
 def test_a_reprojection_refreshes_the_block_and_installs_nothing(project: Path) -> None:
